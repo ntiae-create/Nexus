@@ -103,12 +103,17 @@ describe("Fase 4 — VIVY no catálogo canônico", () => {
     expect(vivy.coordination.delegateTo).toBeUndefined();
   });
 
-  it("declara exigência de capability de modelo `code`, e só ela", () => {
+  it("não exige mais capability de modelo `code`", () => {
     const vivy = CANONICAL_PROFILE_REGISTRY.getByKey(VIVY_KEY)!;
     // `modelPreference` é sobre o MODELO (modelCapabilitySchema), não sobre o perfil.
     // É a distinção que o pedido faz questão de marcar: `capabilities` descrevem a
     // assistente; `modelPreference` descreve o que o modelo precisa oferecer.
-    expect(vivy.modelPreference.requiredCapabilities).toEqual(["code"]);
+    // A exigência de `code` existiu na Fase 4 e foi removida em 2026-12-04: nenhum modelo
+    // `:free` do catálogo ao vivo da OpenRouter ganhava a capability `code` (ela só é
+    // atribuída quando o id/nome contém "code"/"coder"/"codestral"), então a VIVY era a
+    // única assistente que nunca respondia — `MODEL_UNAVAILABLE` em produção. Sem a
+    // exigência, ela usa a seleção automática de sempre (`chat`), como as demais.
+    expect(vivy.modelPreference.requiredCapabilities).toEqual([]);
   });
 
   it("preserva o comportamento declarado das três existentes", () => {
@@ -145,7 +150,7 @@ describe("Fase 4 — VIVY no catálogo canônico", () => {
     expect(() => {
       (fromCatalog.modelPreference.requiredCapabilities as string[]).push("vision");
     }).toThrow(TypeError);
-    expect(fromCatalog.modelPreference.requiredCapabilities).toEqual(["code"]);
+    expect(fromCatalog.modelPreference.requiredCapabilities).toEqual([]);
 
     // Observação registrada no relatório, não uma garantia deste teste: `CANONICAL_PROFILE_REGISTRY`
     // re-valida o catálogo na construção e devolve instâncias novas, que **não** são congeladas.
@@ -213,18 +218,19 @@ describe("Fase 4 — contrato de entrada de `modelPreference` (não apenas o obj
     expect(parsed.success).toBe(false);
   });
 
-  it("VIVY continua exigindo `code`", () => {
-    // Reafirmado aqui, e não só no teste de catálogo: remover o `.default([])` não pode ter mudado
-    // a exigência efetiva da VIVY.
+  it("o schema ainda aceita `code`, mas a VIVY não o exige mais", () => {
+    // O schema continua aceitando `code` como capability de modelo válida — o que mudou
+    // em 2026-12-04 foi só o valor declarado no catálogo da VIVY (de `["code"]` para `[]`),
+    // porque nenhum modelo `:free` do catálogo ao vivo ganhava essa capability.
     const parsed = assistantProfileSchema.safeParse({
       ...base(),
       modelPreference: { requiredCapabilities: ["code"] },
     });
     expect(parsed.success).toBe(true);
     expect(parsed.data?.modelPreference.requiredCapabilities).toEqual(["code"]);
-    expect(CANONICAL_PROFILE_REGISTRY.getByKey("vivy")!.modelPreference.requiredCapabilities).toEqual([
-      "code",
-    ]);
+    expect(CANONICAL_PROFILE_REGISTRY.getByKey("vivy")!.modelPreference.requiredCapabilities).toEqual(
+      [],
+    );
   });
 
   it("os quatro perfis do catálogo declaram o campo explicitamente", () => {

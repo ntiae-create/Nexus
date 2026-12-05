@@ -254,10 +254,18 @@ const profiles = assistantProfileCatalogSchema.parse([
       profileSchemaVersion: 1,
     },
     modelPreference: {
-      // Fase 4 (plano §5.6): engenharia e design exigem um modelo com capability `code`.
-      // Sem modelo `:free` com essa capability, o resultado é `MODEL_UNAVAILABLE` — nunca
-      // downgrade silencioso para um modelo incompatível.
-      requiredCapabilities: ["code"],
+      // Fase 4 (plano §5.6) exigia um modelo com capability `code` — e, por desenho, sem
+      // modelo `:free` com essa capability o resultado era `MODEL_UNAVAILABLE`, sem downgrade
+      // silencioso. Na prática, em 2026-12-04 nenhum modelo `:free` do catálogo ao vivo da
+      // OpenRouter ganhava a capability `code`: ela só é atribuída quando o id/nome contém
+      // "code"/"coder"/"codestral", e os modelos gratuitos de código (ex.: Flint 1.1,
+      // Particle-1) não têm a palavra no nome. Resultado: a VIVY era a única assistente que
+      // nunca respondia, enquanto as outras três funcionavam. Exigência removida em
+      // 2026-12-04: a VIVY passa a usar a seleção automática de sempre (`chat`), como as
+      // demais. Se um dia a detecção de `code` passar a reconhecer modelos de código pela
+      // descrição, a exigência pode voltar aqui — com um modelo `:free` com `code` existindo
+      // de fato no catálogo.
+      requiredCapabilities: [],
     },
     coordination: {
       // Folha: VIVY é alvo de coordenação da YUI, mas nunca inicia delegação própria.

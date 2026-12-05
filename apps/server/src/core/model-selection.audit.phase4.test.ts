@@ -16,9 +16,16 @@ import { ALICE, OWNER_ID, SCHWI, YUI, conversation, createHarness } from "./test
  * **regressões** que a chegada dela poderia causar no que já funcionava — política de custo,
  * recusa explícita e comportamento das outras três.
  *
- * O concorrente sem `code` aparece em vários casos porque é ele que torna a exigência observável:
- * com um único modelo `:free` no catálogo, "escolheu o modelo com `code`" e "escolheu o único
- * modelo" são a mesma frase. Uma sabotagem em `resolveModelCapabilitiesFor` passava com o catálogo
+ * Nota (2026-12-04): a exigência de capability `code` da VIVY foi removida — nenhum modelo
+ * `:free` do catálogo ao vivo da OpenRouter ganhava essa capability, então ela era a única
+ * assistente que nunca respondia (`MODEL_UNAVAILABLE` em produção). Os casos abaixo passaram a
+ * provar o comportamento novo (VIVY responde como as demais, sempre com modelo `:free`
+ * verificado); o mecanismo de recusa sem downgrade silencioso, quando um perfil *exige* uma
+ * capability sem modelo elegível, continua coberto em `catalog-and-selection.test.ts`.
+ *
+ * O concorrente sem `code` aparece em vários casos porque é ele que torna a escolha observável:
+ * com um único modelo `:free` no catálogo, "escolheu o generalista" e "escolheu o único modelo"
+ * são a mesma frase. Uma sabotagem em `resolveModelCapabilitiesFor` passava com o catálogo
  * de um modelo só.
  */
 
@@ -62,10 +69,12 @@ async function runFor(
   }
 }
 
-describe("Fase 4 — a política `free_only` não é afrouxada pela exigência de `code`", () => {
-  it("um modelo com `code` mas de preço desconhecido NÃO é usado para a VIVY", async () => {
-    // O ponto exato: exigir `code` não pode virar desculpa para aceitar um modelo não verificado
-    // como gratuito. A capability é um filtro a mais, nunca uma dispensa da política de custo.
+describe("Fase 4 — a política `free_only` não é afrouxada para a VIVY", () => {
+  it("um modelo de preço desconhecido NÃO é usado para a VIVY", async () => {
+    // O ponto exato: um modelo não verificado como gratuito nunca é usado, mesmo que seja
+    // o único com a capability desejada. A política de custo é um filtro independente da
+    // seleção por capability — aqui os dois modelos estão com preço desconhecido, então
+    // não há candidato elegível e a execução falha explicitamente.
     const result = await runFor("vivy", {
       respond: () => "não deveria responder",
       costStatus: "unknown",
@@ -97,7 +106,9 @@ describe("Fase 4 — a política `free_only` não é afrouxada pela exigência d
       },
     });
 
-    expect(response.modelSelection.modelKey).toBe(MOCK_FREE_MODEL_KEY);
+    // Sem a exigência de `code`, a VIVY escolhe como as demais: o generalista de contexto
+    // maior (200k) vence o modelo simulado (32k). O que não mudou é a garantia de custo.
+    expect(response.modelSelection.modelKey).toBe(GENERALIST);
     expect(response.modelSelection.modelKey.endsWith(":free")).toBe(true);
     expect(response.modelSelection.freeEligibility.costStatus).toBe("free_confirmed");
     expect(response.modelSelection.freeEligibility.eligible).toBe(true);
@@ -105,61 +116,75 @@ describe("Fase 4 — a política `free_only` não é afrouxada pela exigência d
 });
 
 describe("Fase 4 — sem fallback silencioso para modelo incompatível", () => {
-  it("modelo único sem `code` → erro explícito, nenhuma chamada ao provedor", async () => {
+  it("modelo único sem `code` → a VIVY responde (exigência removida em 2026-12-04)", async () => {
+    // Antes da remoção, este cenário falhava com `MODEL_UNAVAILABLE` e nenhuma chamada ao
+    // provedor — e era exatamente o que acontecia em produção, onde nenhum modelo `:free`
+    // tinha `code`. O mecanismo de recusa sem downgrade silencioso continua valendo para um
+    // perfil que *exija* uma capability sem modelo elegível (coberto em
+    // `catalog-and-selection.test.ts`); só a VIVY não exige mais `code`.
     const result = await runFor("vivy", {
-      respond: () => "não deveria responder",
+      respond: () => "Resposta da VIVY.",
       capabilities: ["chat", "system_prompt", "structured_output"],
     });
 
-    expect(result.model).toBeUndefined();
-    expect(result.error).toBeInstanceOf(ProviderError);
-    expect((result.error as ProviderError).code).toBe("MODEL_UNAVAILABLE");
-    expect((result.error as ProviderError).details).toMatchObject({
-      requiredCapabilities: ["chat", "code"],
-      paidFallbackAllowed: false,
-    });
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe("succeeded");
+    expect(result.model).toBe(MOCK_FREE_MODEL_KEY);
   });
 
-  it("o erro não é degradado para `PROVIDER_MODEL_UNAVAILABLE` dentro de uma execução aceita", async () => {
-    // Sem `catch` silencioso: a execução não termina com status de sucesso. O `run` pode ser
-    // registrado como falho na persistência, mas a resposta **não** sai como `succeeded`.
+  it("o erro de seleção não é degradado para `succeeded` dentro de uma execução aceita", async () => {
+    // Sem `catch` silencioso: quando não há modelo elegível, a execução não termina com
+    // status de sucesso. O `run` pode ser registrado como falho na persistência, mas a
+    // resposta **não** sai como `succeeded`. Aqui o modelo é pago, então não há candidato
+    // `:free` verificado — o mesmo caminho de erro que o teste anterior exercia via `code`.
     const result = await runFor("vivy", {
       respond: () => "não deveria responder",
       capabilities: ["chat"],
+      costStatus: "paid",
     });
     expect(result.status).not.toBe("succeeded");
     expect(result.status).toBeUndefined();
-  });
-
-  it("capability exigida ausente derruba até um concorrente com contexto enorme", async () => {
-    // Nenhum dos dois tem `code`. O maior contexto não é critério suficiente.
-    const result = await runFor("vivy", {
-      respond: () => "não deveria responder",
-      capabilities: ["chat", "system_prompt"],
-      competitorModels: [
-        { key: GENERALIST, capabilities: ["chat", "reasoning"], contextWindow: 1_000_000 },
-      ],
-    });
+    expect(result.error).toBeInstanceOf(ProviderError);
     expect((result.error as ProviderError).code).toBe("MODEL_UNAVAILABLE");
   });
 
-  it("as três assistentes anteriores não passaram a exigir `code`", async () => {
-    // Se alguém aplicasse a exigência a toda execução — em vez de derivá-la do perfil —, ALICE e
-    // SCHWI perderiam modelos compatíveis sem que nenhum teste de VIVY falhasse.
-    for (const key of ["yui", "alice", "schwi"] as const) {
+  it("um concorrente com contexto enorme agora vence para a VIVY", async () => {
+    // Nenhum dos dois tem `code` — e, sem a exigência, o maior contexto volta a ser o
+    // critério. Antes da remoção, este cenário falhava com `MODEL_UNAVAILABLE`.
+    const result = await runFor("vivy", {
+      respond: () => "Resposta da VIVY.",
+      capabilities: ["chat", "system_prompt"],
+      competitorModels: [
+        {
+          key: GENERALIST,
+          capabilities: ["chat", "system_prompt", "reasoning"],
+          contextWindow: 1_000_000,
+        },
+      ],
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe("succeeded");
+    expect(result.model).toBe(GENERALIST);
+  });
+
+  it("nenhuma das quatro assistentes exige `code`", async () => {
+    // Se alguém aplicasse uma exigência a toda execução — em vez de derivá-la do perfil —,
+    // as assistentes perderiam modelos compatíveis sem que nenhum teste de VIVY falhasse.
+    // Desde 2026-12-04, nem a VIVY exige mais nada além de chat.
+    for (const key of ["yui", "alice", "schwi", "vivy"] as const) {
       expect(resolveModelCapabilitiesFor(CANONICAL_PROFILE_REGISTRY.getByKey(key)!)).toEqual([
         "chat",
       ]);
     }
-    expect(resolveModelCapabilitiesFor(CANONICAL_PROFILE_REGISTRY.getByKey("vivy")!)).toEqual([
-      "chat",
-      "code",
-    ]);
   });
 });
 
 describe("Fase 4 — as quatro assistentes executam", () => {
-  it("cada uma responde, e só a VIVY é servida por um modelo com `code`", async () => {
+  it("cada uma responde, todas com o generalista de maior contexto", async () => {
+    // Desde 2026-12-04 a VIVY não exige mais `code`, então as quatro usam a mesma seleção:
+    // o generalista (200k) vence o modelo simulado (32k). Antes da remoção, só a VIVY era
+    // servida pelo modelo com `code` — e em produção, onde nenhum `:free` tinha `code`, ela
+    // não era servida por modelo nenhum.
     for (const key of ["yui", "alice", "schwi", "vivy"] as const) {
       const harness = createHarness({
         adapter: createMockProviderAdapter({
@@ -184,13 +209,7 @@ describe("Fase 4 — as quatro assistentes executam", () => {
       expect(harness.adapter.calls.length, `${key} fez chamadas demais`).toBe(1);
 
       const usedModel = harness.adapter.calls[0]!.model;
-      const descriptor = harness.adapter.models.find((entry) => entry.key === usedModel)!;
-      if (key === "vivy") {
-        expect(descriptor.capabilities, "VIVY sem `code`").toContain("code");
-        expect(usedModel).toBe(MOCK_FREE_MODEL_KEY);
-      } else {
-        expect(usedModel, `${key} não deveria exigir code`).toBe(GENERALIST);
-      }
+      expect(usedModel, `${key} não usou o generalista`).toBe(GENERALIST);
     }
   });
 

@@ -12,7 +12,6 @@ import {
   validateDelegationPlan,
 } from "./delegation.js";
 import { SERVER_DELEGATION_POLICY } from "./delegation-policy.js";
-import { ProviderError } from "../providers/index.js";
 import { CoreExecutionError } from "./errors.js";
 import { resolveModelCapabilitiesFor } from "./model-preference.js";
 import {
@@ -313,13 +312,14 @@ describe("Fase 4 — a VIVY nunca recebe convite para coordenar", () => {
   });
 });
 
-describe("Fase 4 — exigência de capability de modelo (`code`)", () => {
-  it("VIVY exige `code`; as demais não exigem nada além de chat", () => {
-    expect(resolveModelCapabilitiesFor(CANONICAL_PROFILE_REGISTRY.getByKey("vivy")!)).toEqual([
-      "chat",
-      "code",
-    ]);
-    for (const key of ["yui", "alice", "schwi"] as const) {
+describe("Fase 4 — exigência de capability de modelo (`code`, removida em 2026-12-04)", () => {
+  it("VIVY não exige mais `code`; as quatro pedem só chat", () => {
+    // A exigência existiu na Fase 4 e foi removida: nenhum modelo `:free` do catálogo ao
+    // vivo da OpenRouter ganhava a capability `code`, então a VIVY era a única assistente
+    // que nunca respondia (`MODEL_UNAVAILABLE` em produção, 2026-12-04). O mecanismo
+    // continua intacto — um perfil que exija uma capability sem modelo elegível falha com
+    // `MODEL_UNAVAILABLE` — só o perfil da VIVY não exige mais nada além de chat.
+    for (const key of ["yui", "alice", "schwi", "vivy"] as const) {
       expect(resolveModelCapabilitiesFor(CANONICAL_PROFILE_REGISTRY.getByKey(key)!)).toEqual([
         "chat",
       ]);
@@ -422,12 +422,11 @@ describe("Fase 4 — tentativas de contornar o catálogo canônico", () => {
 });
 
 describe("Fase 4 — conversa ponta a ponta com VIVY", () => {
-  it("a VIVY responde com o modelo que declara `code`, mesmo existindo um concorrente maior", async () => {
-    // O concorrente tem contexto maior, então **ganharia** a ordenação automática
-    // (`compareAutomaticCandidates`) se a capability não fosse exigida. Sem ele, este teste
-    // passaria mesmo com a exigência desligada: com um único modelo no catálogo, "selecionar o
-    // modelo com `code`" e "selecionar o único modelo" seriam indistinguíveis. Foi uma sabotagem
-    // que revelou isso.
+  it("a VIVY responde com o modelo de maior contexto, como as demais", async () => {
+    // Desde 2026-12-04 a VIVY não exige mais `code`: sem modelo `:free` com essa capability
+    // no catálogo ao vivo, ela era a única assistente que nunca respondia. Agora a seleção é
+    // a de sempre — contexto maior vence — e o concorrente generalista (200k) ganha do modelo
+    // simulado (32k), exatamente como acontece com YUI, ALICE e SCHWI.
     const harness = createHarness({
       adapter: createMockProviderAdapter({
         respond: () => "Resposta da VIVY.",
@@ -455,59 +454,49 @@ describe("Fase 4 — conversa ponta a ponta com VIVY", () => {
     });
 
     expect(response.execution.status).toBe("succeeded");
-    expect(response.modelSelection.modelKey).toBe(MOCK_FREE_MODEL_KEY);
+    expect(response.modelSelection.modelKey).toBe("nexus/mock-generalist:free");
     expect(response.assistantMessage.role).toBe("assistant");
 
-    // A seleção foi feita com `code`: o modelo efetivamente usado declara essa capability — e
-    // **não** é o concorrente de contexto maior.
     expect(harness.adapter.calls.length).toBe(1);
     expect(harness.adapter.models).toHaveLength(2);
     const usedKey = harness.adapter.calls[0]!.model;
-    expect(usedKey).toBe(MOCK_FREE_MODEL_KEY);
-    expect(usedKey).not.toBe("nexus/mock-generalist:free");
-    const used = harness.adapter.models.find((entry) => entry.key === usedKey);
-    expect(used?.capabilities).toContain("code");
+    expect(usedKey).toBe("nexus/mock-generalist:free");
     // E o modelo escolhido é o que de fato respondeu, não apenas o que foi pedido.
     expect(response.modelSelection.modelKey).toBe(usedKey);
   });
 
-  it("um modelo `:free` sem `code` é recusado, sem downgrade silencioso", async () => {
-    // Catálogo de modelos sem a capability exigida: a resposta tem de ser explícita.
+  it("um modelo `:free` sem `code` agora serve a VIVY", async () => {
+    // Antes da remoção da exigência (2026-12-04), este cenário falhava com
+    // `MODEL_UNAVAILABLE` e nenhuma chamada ao provedor — era o comportamento que
+    // quebrava a VIVY em produção, onde nenhum modelo `:free` tinha `code`. O mecanismo
+    // de recusa sem downgrade silencioso continua valendo para um perfil que *exija* uma
+    // capability sem modelo elegível (coberto em `catalog-and-selection.test.ts`); só a
+    // VIVY não exige mais `code`.
     const harness = createHarness({
       adapter: createMockProviderAdapter({
-        respond: () => "não deveria ser chamado",
+        respond: () => "Resposta da VIVY.",
         capabilities: ["chat", "system_prompt"],
       }),
       seedConversation: conversation({ assistantIds: [YUI, ALICE, SCHWI, VIVY_ID] }),
     });
 
-    const error = await harness.engine
-      .execute({
-        ownerId: OWNER_ID,
-        conversationId: harness.conversationId,
-        request: {
-          content: [{ type: "text", text: "olá" }],
-          requestId: randomUUID(),
-          idempotencyKey: `vivy-no-code-${randomUUID()}`,
-          assistantKey: "vivy",
-        },
-      })
-      .then(() => undefined)
-      .catch((thrown: unknown) => thrown);
-
-    // O contrato real: a seleção lança `ProviderError` com `MODEL_UNAVAILABLE` (é o mesmo código
-    // que `engine.test.ts` já fixa para ausência de modelo elegível). Nada de resposta vinda de um
-    // modelo sem `code`.
-    expect(error).toBeInstanceOf(ProviderError);
-    expect((error as ProviderError).code).toBe("MODEL_UNAVAILABLE");
-    expect(harness.adapter.calls.length).toBe(0);
-    expect((error as ProviderError).details).toMatchObject({
-      requiredCapabilities: ["chat", "code"],
-      paidFallbackAllowed: false,
+    const response = await harness.engine.execute({
+      ownerId: OWNER_ID,
+      conversationId: harness.conversationId,
+      request: {
+        content: [{ type: "text", text: "olá" }],
+        requestId: randomUUID(),
+        idempotencyKey: `vivy-no-code-${randomUUID()}`,
+        assistantKey: "vivy",
+      },
     });
+
+    expect(response.execution.status).toBe("succeeded");
+    expect(harness.adapter.calls.length).toBe(1);
+    expect(response.modelSelection.modelKey).toBe(MOCK_FREE_MODEL_KEY);
   });
 
-  it("YUI delega para VIVY e a execução filha usa o modelo com `code`", async () => {
+  it("YUI delega para VIVY e a execução filha usa o modelo de maior contexto", async () => {
     const harness = createHarness({
       adapter: createMockProviderAdapter({
         respond: ({ invocation }) =>
@@ -524,10 +513,11 @@ describe("Fase 4 — conversa ponta a ponta com VIVY", () => {
                 ],
               })
             : "Plano do componente.",
-        // O concorrente sem `code` e com contexto maior ganharia a ordenação automática. Ele
-        // existe para que a porta dos fundos seja observável: se a sub-execução voltasse a pedir
-        // `["chat"]` fixo, a VIVY seria servida por este modelo e o teste quebraria. Com um único
-        // modelo no catálogo, a sabotagem passava despercebida.
+        // O concorrente tem contexto maior e ganha a ordenação automática, como acontece
+        // com as demais assistentes desde que a exigência de `code` da VIVY foi removida
+        // (2026-12-04). Ele existe para que a escolha do modelo da sub-execução seja
+        // observável: com um único modelo no catálogo, a origem da escolha passava
+        // despercebida.
         competitorModels: [
           {
             key: "nexus/mock-generalist:free",
@@ -553,16 +543,12 @@ describe("Fase 4 — conversa ponta a ponta com VIVY", () => {
     expect(response.execution.status).toBe("succeeded");
     expect(response.childExecutions).toHaveLength(1);
     // Três chamadas: planejamento da YUI, execução da VIVY e síntese da YUI. O índice 1 é
-    // a execução delegada — é ela que tem de estar num modelo com `code`.
+    // a execução delegada — e, sem a exigência de `code`, ela usa o mesmo modelo de maior
+    // contexto que o nó raiz e a síntese final.
     expect(harness.adapter.calls.length).toBe(3);
     const child = harness.adapter.calls[1]!;
-    expect(child.model).toBe(MOCK_FREE_MODEL_KEY);
-    const childModel = harness.adapter.models.find((entry) => entry.key === child.model);
-    expect(childModel?.capabilities).toContain("code");
+    expect(child.model).toBe("nexus/mock-generalist:free");
 
-    // Contraste no mesmo cenário: o nó raiz (YUI) e a síntese final não exigem `code` e por isso
-    // usam o concorrente de contexto maior. A diferença entre as chamadas é o que mostra que a
-    // exigência vem do perfil de destino, não do catálogo de modelos.
     expect(harness.adapter.calls[0]!.model).toBe("nexus/mock-generalist:free");
     expect(harness.adapter.calls[2]!.model).toBe("nexus/mock-generalist:free");
   });

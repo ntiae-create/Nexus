@@ -906,8 +906,10 @@ export class NexusCoreEngine {
         {
           assistantId: profile.id,
           conversationId,
-          // Fase 4 (§5.6): a exigência vem do perfil, não de um literal. Para YUI/ALICE/SCHWI o
-          // resultado continua exatamente `["chat"]`; para VIVY passa a ser `["chat", "code"]`.
+          // Fase 4 (§5.6): a exigência vem do perfil, não de um literal. Desde 2026-12-04 o
+          // resultado é `["chat"]` para as quatro assistentes: a exigência de `code` da VIVY
+          // foi removida porque nenhum modelo `:free` do catálogo ao vivo ganhava essa
+          // capability e ela era a única que nunca respondia (`MODEL_UNAVAILABLE`).
           requiredCapabilities: resolveModelCapabilitiesFor(profile),
           requiredParameters,
           signal: handle.signal,
